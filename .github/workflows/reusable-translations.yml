@@ -187,14 +187,14 @@ jobs:
       # Provides PHP so Composer and i18n-ci-pre can run.
       - name: Set up PHP
         id: setup_php
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: "8.3"
 
       # Installs Composer deps so i18n-ci-pre (and i18n-ci-post in a later job) can run.
       - name: Install Composer dependencies
         id: install_composer_deps
-        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # v4.0.0
+        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
         with:
           composer-options: "--no-interaction --no-progress --prefer-dist"
 
@@ -331,7 +331,7 @@ jobs:
       # Required. May be empty if prepare-for-translation had no diff.
       - name: Download patch from prepare-for-translation
         id: download_patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # 8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           name: translations-${{ github.run_id }}
@@ -431,7 +431,7 @@ jobs:
       # Required. Artifact from auto-translate-with-azure (or prepare if that job only re-uploaded).
       - name: Download patch artifact
         id: download_patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # 8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           name: translations-${{ github.run_id }}
@@ -446,14 +446,14 @@ jobs:
       # Provides PHP so Composer and i18n-ci-post can run.
       - name: Set Up PHP
         id: setup_php
-        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2.40.0
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: "8.3"
 
       # Installs Composer deps so i18n-ci-post can run.
       - name: Install Composer dependencies
         id: install_composer_deps
-        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # v4.0.0
+        uses: ramsey/composer-install@65e4f84970763564f46a70b8a54b90d033b3bdda # 4.0.0
         with:
           composer-options: "--no-interaction --no-progress --prefer-dist"
 
@@ -614,7 +614,7 @@ jobs:
       # Required. Artifact from process-translations (final diff).
       - name: Download patch artifact
         id: download_patch
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # 8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
           name: translations-${{ github.run_id }}
