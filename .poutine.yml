@@ -1,0 +1,20 @@
+# poutine configuration for scans of this repository.
+# https://github.com/boostsecurityio/poutine
+
+skip:
+  # Third-party actions from owners that are not GitHub "verified creators".
+  # The actions below are the ones already in use here, each pinned to a full commit SHA.
+  # Add an action only after reviewing it; anything not listed still gets a note.
+  - rule: github_action_from_unverified_creator_used
+    purl:
+      - pkg:githubactions/c-py/action-dotenv-to-setenv
+      - pkg:githubactions/calibreapp/image-actions
+      - pkg:githubactions/crowdin/github-action
+      - pkg:githubactions/ibiqlik/action-yamllint
+      - pkg:githubactions/johanvanhelden/gha-clover-test-coverage-check
+      - pkg:githubactions/mshick/add-pr-comment
+      - pkg:githubactions/peter-evans/create-pull-request
+      - pkg:githubactions/ramsey/composer-install
+      - pkg:githubactions/shivammathur/setup-php
+      - pkg:githubactions/synacktiv/action-octoscan
+      - pkg:githubactions/zizmorcore/zizmor-action
