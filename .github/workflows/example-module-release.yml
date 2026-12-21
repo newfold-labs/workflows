@@ -1,0 +1,45 @@
+##
+# Example workflow for module repos: tag and publish a release when a release pull request is merged.
+#
+# Copy to .github/workflows/ (e.g. newfold-release.yml), then:
+#   - Pin `uses: ...@<full-40-char-commit-sha>` in your repo (supply chain / zizmor); bump when workflows changes.
+#   - Add a repository (or org) secret holding a token with contents write access and pass it as
+#     RELEASE_TOKEN. Without it the release is still created, but workflows triggered by the
+#     release event (for example the Satis webhook) do not run.
+#   - List every branch that release pull requests are merged into (main, plus LTS branches).
+#
+# The reusable workflow only acts on merged pull requests from release/{version} branches in the
+# same repository; the `if` below just avoids starting a run for every other closed pull request.
+#
+# This workflow is skipped in the newfold-labs/workflows repo.
+##
+name: Release (module example)
+
+on:
+  pull_request:
+    types: [ closed ]
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    name: Tag and publish release
+    if: >-
+      github.repository != 'newfold-labs/workflows'
+      && github.event.pull_request.merged == true
+      && startsWith( github.event.pull_request.head.ref, 'release/' )
+    permissions:
+      contents: write # Required for the reusable workflow to create the tag and release.
+    uses: newfold-labs/workflows/.github/workflows/reusable-module-release.yml@main # zizmor: ignore[unpinned-uses]
+    with:
+      json-file: 'package.json'
+      composer-file: 'composer.json'
+      php-file: 'bootstrap.php'
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.NEWFOLD_ACCESS_TOKEN }}

@@ -1,0 +1,74 @@
+##
+# Example workflow for plugin repos: build a release candidate zip for release pull requests.
+#
+# Copy to .github/workflows/ (e.g. release-candidate.yml), then:
+#   - Pin `uses: ...@<full-40-char-commit-sha>` in your repo (supply chain / zizmor); bump when workflows changes.
+#   - Set the PLUGIN_NAME repository variable, or replace plugin-package-name with the plugin slug.
+#
+# Every push to a release/{version} pull request builds {plugin}.{version}-rc.{N}.zip as a
+# workflow artifact and links it in a pull request comment. The plugin inside reports version
+# {version}-rc.{N}; nothing is committed or tagged.
+#
+# Forked pull requests are skipped. This workflow is skipped in the newfold-labs/workflows repo.
+##
+name: Release Candidate (plugin example)
+
+on:
+  pull_request:
+    types: [ opened, synchronize, reopened, ready_for_review ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  package:
+    name: Package release candidate
+    if: >-
+      github.repository != 'newfold-labs/workflows'
+      && startsWith( github.head_ref, 'release/' )
+      && github.event.pull_request.head.repo.fork == false
+    permissions:
+      contents: write # Declared by the reusable workflow; release candidates only read the repository.
+    uses: newfold-labs/workflows/.github/workflows/reusable-plugin-package-release.yml@main # zizmor: ignore[unpinned-uses]
+    with:
+      plugin-package-name: ${{ vars.PLUGIN_NAME }}
+      release-candidate: true
+      ref: ${{ github.event.pull_request.head.sha }}
+      require-vendor-prefixed: true
+
+  comment:
+    name: Link release candidate on pull request
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write # Required to create or update the pull request comment.
+    steps:
+      - name: Create or update comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ZIP_NAME: ${{ needs.package.outputs.zip-name }}
+          VERSION: ${{ needs.package.outputs.version }}
+          ARTIFACT_URL: ${{ needs.package.outputs.artifact-url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+
+          MARKER="<!-- plugin-release-candidate -->"
+          # shellcheck disable=SC2016 # Backticks are literal markdown; values are passed as printf arguments.
+          BODY=$(printf '%s\n## Release candidate `%s`\n\n⬇️ [Download `%s`](%s)\n📦 Commit: `%s`\n\nInstall the zip in WordPress as-is. The plugin reports version `%s`, so the final release still shows as an update.\n\n_Artifacts expire after about 90 days. This comment is updated on every push._' \
+            "$MARKER" "$VERSION" "$ZIP_NAME" "$ARTIFACT_URL" "${HEAD_SHA:0:7}" "$VERSION")
+
+          EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate \
+            | jq -r --arg marker "$MARKER" '.[] | select(.body | contains($marker)) | .id' | head -n 1)
+
+          if [ -n "$EXISTING_ID" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" -f body="$BODY" --silent
+          else
+            gh pr comment "$PR_NUMBER" --repo "$REPO" --body "$BODY"
+          fi
