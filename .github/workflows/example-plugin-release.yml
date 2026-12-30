@@ -1,0 +1,42 @@
+##
+# Example workflow for plugin repos: tag and publish a release when a release pull request is merged.
+#
+# Copy to .github/workflows/ (e.g. newfold-release.yml), then:
+#   - Pin `uses: ...@<full-40-char-commit-sha>` in your repo (supply chain / zizmor); bump when workflows changes.
+#   - Add a repository (or org) secret holding a token with contents write access and pass it as
+#     RELEASE_TOKEN. Without it the release is still created, but workflows triggered by the
+#     release event (packaging, the Satis webhook) do not run.
+#   - Set the PLUGIN_NAME repository variable, or replace php-file with the main plugin file.
+#
+# The zip is built by a separate `on: release` workflow; see example-plugin-package-release.yml.
+#
+# This workflow is skipped in the newfold-labs/workflows repo.
+##
+name: Release (plugin example)
+
+on:
+  pull_request:
+    types: [ closed ]
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    name: Tag and publish release
+    if: >-
+      github.repository != 'newfold-labs/workflows'
+      && github.event.pull_request.merged == true
+      && startsWith( github.event.pull_request.head.ref, 'release/' )
+    permissions:
+      contents: write # Required for the reusable workflow to create the tag and release.
+    uses: newfold-labs/workflows/.github/workflows/reusable-plugin-release.yml@main # zizmor: ignore[unpinned-uses]
+    with:
+      php-file: ${{ format( '{0}.php', vars.PLUGIN_NAME ) }}
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.NEWFOLD_ACCESS_TOKEN }}

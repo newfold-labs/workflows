@@ -1,0 +1,37 @@
+##
+# Example workflow for plugin repos: build the plugin zip and attach it to a published release.
+#
+# Copy to .github/workflows/ (e.g. upload-asset-on-release.yml), then:
+#   - Pin `uses: ...@<full-40-char-commit-sha>` in your repo (supply chain / zizmor); bump when workflows changes.
+#   - Set the PLUGIN_NAME repository variable, or replace plugin-package-name with the plugin slug.
+#
+# The asset is named {plugin-package-name}.{version}.zip and unpacks to {plugin-package-name}/.
+#
+# Runs for releases created by example-plugin-release.yml (when that workflow is given a
+# RELEASE_TOKEN) and for releases created by hand.
+#
+# This workflow is skipped in the newfold-labs/workflows repo.
+##
+name: Package Plugin (example)
+
+on:
+  release:
+    types: [ published ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  package:
+    name: Package release zip
+    if: github.repository != 'newfold-labs/workflows'
+    permissions:
+      contents: write # Required for the reusable workflow to upload the release asset.
+    uses: newfold-labs/workflows/.github/workflows/reusable-plugin-package-release.yml@main # zizmor: ignore[unpinned-uses]
+    with:
+      plugin-package-name: ${{ vars.PLUGIN_NAME }}
+      release-tag: ${{ github.event.release.tag_name }}
+      require-vendor-prefixed: true

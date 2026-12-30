@@ -1,0 +1,250 @@
+##
+# Tags and publishes a GitHub release for a plugin when its release pull request is merged.
+#
+# Pairs with reusable-plugin-prep-release.yml, which opens a pull request from release/{version}.
+# Call this workflow on `pull_request: closed`. It does nothing unless the pull request was merged,
+# came from a release/{version} branch and that branch lives in the same repository (not a fork).
+#
+# The release is published immediately, with generated notes, on the merge commit. The tag is the
+# version with no prefix (for example 5.1.3). It is marked as the latest release only when the pull
+# request targeted the default branch.
+#
+# This workflow only creates the tag and release. The plugin zip is built by the plugin's own
+# `on: release` workflow calling reusable-plugin-package-release.yml, so releases created by hand
+# are packaged the same way.
+#
+# Pass a personal access token or app token as RELEASE_TOKEN. A release created with the default
+# GITHUB_TOKEN does not start other workflows, so the packaging and Satis workflows that listen
+# for the release event would not run.
+#
+# Example caller: example-plugin-release.yml
+##
+name: Reusable Plugin Release
+
+on:
+  workflow_call:
+    inputs:
+      php-file:
+        description: Main plugin PHP file. Its "Version:" header and version constant must match the release version (bluehost-wordpress-plugin.php).
+        type: string
+        required: true
+      json-file:
+        description: JSON file whose "version" must match the release version (package.json). Skipped when empty.
+        type: string
+        default: 'package.json'
+        required: false
+    secrets:
+      RELEASE_TOKEN:
+        description: Token with contents write access used to create the release, so that workflows triggered by the release event run. Falls back to GITHUB_TOKEN.
+        required: false
+    outputs:
+      version:
+        description: The release version taken from the release branch name. Empty when the workflow was skipped.
+        value: ${{ jobs.release.outputs.version }}
+      created:
+        description: Whether a new release was created ('true' or 'false').
+        value: ${{ jobs.release.outputs.created }}
+      release-url:
+        description: URL of the release that was created.
+        value: ${{ jobs.release.outputs.release_url }}
+
+# Disable permissions for all available scopes by default.
+# Any needed permissions should be configured at the job level.
+permissions: {}
+
+jobs:
+  # Validates the merged release branch against the versions in the repository, then tags and publishes.
+  release:
+    name: Tag and Publish Release
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.merged == true
+      && startsWith( github.event.pull_request.head.ref, 'release/' )
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Required to create the tag and release when RELEASE_TOKEN is not provided.
+    outputs:
+      version: ${{ steps.context.outputs.version }}
+      created: ${{ steps.create.outputs.created || 'false' }}
+      release_url: ${{ steps.create.outputs.release_url }}
+    steps:
+      # Take the version from release/{version} and decide prerelease / latest flags.
+      - name: Resolve release context
+        id: context
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          set -euo pipefail
+
+          VERSION="${HEAD_REF#release/}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.]+)?$ ]]; then
+            echo "::error::Release branch '${HEAD_REF}' does not contain a valid version. Expected release/{version}, for example release/1.2.3."
+            exit 1
+          fi
+
+          if ! [[ "$MERGE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Could not determine the merge commit for this pull request."
+            exit 1
+          fi
+
+          PRERELEASE=false
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE=true
+          fi
+
+          # Only releases merged to the default branch may become the latest release.
+          ALLOW_LATEST=false
+          if [[ "$BASE_REF" == "$DEFAULT_BRANCH" && "$PRERELEASE" == "false" ]]; then
+            ALLOW_LATEST=true
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "merge_sha=${MERGE_SHA}"
+            echo "prerelease=${PRERELEASE}"
+            echo "allow_latest=${ALLOW_LATEST}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Version: ${VERSION}"
+          echo "Merge commit: ${MERGE_SHA}"
+          echo "Base branch: ${BASE_REF} (default: ${DEFAULT_BRANCH})"
+
+      - name: Checkout merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.context.outputs.merge_sha }}
+          persist-credentials: false
+
+      # The merged code must carry the same version as the release branch name.
+      - name: Validate version in plugin files
+        env:
+          VERSION: ${{ steps.context.outputs.version }}
+          JSON_FILE: ${{ inputs.json-file }}
+          PHP_FILE: ${{ inputs.php-file }}
+        run: |
+          set -euo pipefail
+
+          FAILED=0
+
+          if [ -n "$JSON_FILE" ]; then
+            if [ ! -f "$JSON_FILE" ]; then
+              echo "::error::JSON file '${JSON_FILE}' not found."
+              exit 1
+            fi
+            JSON_VERSION=$(jq -r '.version // empty' "$JSON_FILE")
+            if [ "$JSON_VERSION" != "$VERSION" ]; then
+              echo "::error file=${JSON_FILE}::${JSON_FILE} version (${JSON_VERSION:-none}) does not match the release version (${VERSION})."
+              FAILED=1
+            else
+              echo "✅ ${JSON_FILE} version matches ${VERSION}."
+            fi
+          fi
+
+          if [ ! -f "$PHP_FILE" ]; then
+            echo "::error::Plugin file '${PHP_FILE}' not found."
+            exit 1
+          fi
+
+          # Plugin header, for example " * Version:           5.1.3".
+          HEADER_VERSION=$(sed -nE 's/^[[:space:]*#\/]*Version:[[:space:]]*([^[:space:]]+).*$/\1/p' "$PHP_FILE" | head -n 1)
+          if [ "$HEADER_VERSION" != "$VERSION" ]; then
+            echo "::error file=${PHP_FILE}::Plugin header version (${HEADER_VERSION:-none}) does not match the release version (${VERSION})."
+            FAILED=1
+          else
+            echo "✅ Plugin header version matches ${VERSION}."
+          fi
+
+          # Version constants, for example define( 'BLUEHOST_PLUGIN_VERSION', '5.1.3' );
+          CONSTANTS=$(sed -nE "s/^[[:space:]]*define\([[:space:]]*['\"]([A-Z0-9_]*VERSION)['\"][[:space:]]*,[[:space:]]*['\"]([^'\"]+)['\"].*$/\1=\2/p" "$PHP_FILE")
+          if [ -z "$CONSTANTS" ]; then
+            echo "::notice::No version constant found in ${PHP_FILE}; skipping constant check."
+          else
+            while IFS='=' read -r name value; do
+              if [ "$value" != "$VERSION" ]; then
+                echo "::error file=${PHP_FILE}::${name} (${value}) does not match the release version (${VERSION})."
+                FAILED=1
+              else
+                echo "✅ ${name} matches ${VERSION}."
+              fi
+            done <<< "$CONSTANTS"
+          fi
+
+          if [ "$FAILED" -ne 0 ]; then
+            exit 1
+          fi
+
+      # Re-running the workflow, or merging after a manual release, must not fail or duplicate anything.
+      - name: Check for existing tag
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.context.outputs.version }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/${REPO}/git/ref/tags/${VERSION}" --silent 2>/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Tag ${VERSION} already exists; skipping release creation."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create tag and publish release
+        id: create
+        if: steps.existing.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          HAS_RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN != '' }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.context.outputs.version }}
+          MERGE_SHA: ${{ steps.context.outputs.merge_sha }}
+          PRERELEASE: ${{ steps.context.outputs.prerelease }}
+          ALLOW_LATEST: ${{ steps.context.outputs.allow_latest }}
+        run: |
+          set -euo pipefail
+
+          if [ "$HAS_RELEASE_TOKEN" != "true" ]; then
+            echo "::warning::RELEASE_TOKEN was not provided. The release is created with GITHUB_TOKEN, so workflows triggered by the release event (packaging and the Satis webhook) will not run."
+          fi
+
+          ARGS=( "$VERSION" --repo "$REPO" --target "$MERGE_SHA" --title "$VERSION" --generate-notes )
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=( --prerelease )
+          fi
+          if [ "$ALLOW_LATEST" != "true" ]; then
+            ARGS+=( --latest=false )
+          fi
+
+          RELEASE_URL=$(gh release create "${ARGS[@]}")
+
+          {
+            echo "created=true"
+            echo "release_url=${RELEASE_URL}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Published ${RELEASE_URL}"
+
+      - name: Write release summary
+        env:
+          VERSION: ${{ steps.context.outputs.version }}
+          MERGE_SHA: ${{ steps.context.outputs.merge_sha }}
+          EXISTS: ${{ steps.existing.outputs.exists }}
+          RELEASE_URL: ${{ steps.create.outputs.release_url }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          {
+            echo "## 🚀 Plugin release"
+            echo ""
+            echo "- **Version / tag:** \`${VERSION}\`"
+            echo "- **Commit:** \`${MERGE_SHA}\`"
+            echo "- **Release pull request:** ${PR_URL}"
+            if [ "$EXISTS" = "true" ]; then
+              echo "- **Release:** skipped, tag \`${VERSION}\` already exists"
+            else
+              echo "- **Release:** ${RELEASE_URL}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

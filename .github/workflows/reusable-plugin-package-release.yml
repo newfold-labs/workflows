@@ -1,11 +1,29 @@
 ##
-# Builds a WordPress plugin release zip and uploads it to an existing GitHub release.
+# Builds a WordPress plugin zip. This is the single packaging workflow for plugins, used for both
+# final releases and release candidate (RC) builds.
+#
+# Final release (default):
+#   Builds the plugin and uploads {plugin-package-name}.{version}.zip to the existing GitHub
+#   release for that version. Call it from an `on: release` workflow.
+#
+# Release candidate (release-candidate: true):
+#   Builds the plugin as {version}-rc.{N} and uploads {plugin-package-name}.{version}-rc.{N}.zip
+#   as a workflow artifact. Call it from pull requests on release/{version} branches.
+#   - N counts the commits since package.json's version was last changed, starting at 1, so the
+#     prep-release commit is rc.1 and every later commit on the release branch increments it.
+#   - The RC version is written to package.json and the main plugin file in the build workspace
+#     only. Nothing is committed, tagged or released.
+#   - WordPress treats {version}-rc.{N} as older than {version}, so a site running an RC is still
+#     offered the final release as an update.
 #
 # Zip layout (WordPress-compatible):
-#   {plugin-package-name}.{release-tag}.zip
+#   {plugin-package-name}.{version}.zip
 #     └── {plugin-package-name}/   (plugin slug directory, no version in path)
 #
-# Example caller: plugin upload-asset-on-release.yml (future PR 3).
+# The calling job must grant `contents: write` in both modes (it is only used to upload the
+# release asset in final mode).
+#
+# Example callers: example-plugin-package-release.yml, example-plugin-release-candidate.yml
 ##
 name: Reusable Plugin Package Release
 
@@ -17,9 +35,24 @@ on:
         type: string
         required: true
       release-tag:
-        description: GitHub release tag / version (e.g. 4.20.0 or 4.20.0-rc.1). No v prefix.
+        description: GitHub release tag / version (e.g. 4.20.0 or 4.20.0-rc.1). No v prefix. Defaults to the package.json version when empty. For release candidates this is the base version (e.g. 4.20.0), without the -rc suffix.
         type: string
-        required: true
+        default: ''
+        required: false
+      release-candidate:
+        description: Build a release candidate. Appends -rc.{N} to the version and uploads the zip as a workflow artifact instead of a release asset.
+        type: boolean
+        default: false
+      ref:
+        description: Branch, tag or commit to build. Defaults to the ref that triggered the caller. For pull requests pass the head commit so the release branch itself is built rather than the merge preview.
+        type: string
+        default: ''
+        required: false
+      php-file:
+        description: Main plugin PHP file that holds the Version header and version constant. Only used for release candidates. Defaults to {plugin-package-name}.php.
+        type: string
+        default: ''
+        required: false
       php-version:
         description: PHP version for composer install and build.
         type: string
@@ -38,8 +71,14 @@ on:
         default: true
     outputs:
       zip-name:
-        description: Uploaded release asset file name (e.g. bluehost.4.20.0.zip).
+        description: File name of the zip that was built (e.g. bluehost.4.20.0.zip or bluehost.4.20.0-rc.2.zip).
         value: ${{ jobs.package-release.outputs.zip_name }}
+      version:
+        description: Version that was built (e.g. 4.20.0 or 4.20.0-rc.2).
+        value: ${{ jobs.package-release.outputs.version }}
+      artifact-url:
+        description: Download URL of the workflow artifact. Only set for release candidates.
+        value: ${{ jobs.package-release.outputs.artifact_url }}
 
 # Disable permissions for all available scopes by default.
 # Any needed permissions should be configured at the job level.
@@ -53,21 +92,63 @@ jobs:
       contents: write
     outputs:
       zip_name: ${{ steps.workflow.outputs.zip_name }}
+      version: ${{ steps.version.outputs.version }}
+      artifact_url: ${{ steps.artifact.outputs.artifact-url }}
     steps:
+      # Release candidates need full history to count commits since the version bump.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: ${{ inputs.release-candidate && '0' || '1' }}
           persist-credentials: false
 
-      - name: Validate release tag format
+      # Work out the version to build: the release tag as given, or {version}-rc.{N} for candidates.
+      - name: Resolve version
+        id: version
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
+          RELEASE_CANDIDATE: ${{ inputs.release-candidate }}
         run: |
           set -euo pipefail
-          if ! [[ "$RELEASE_TAG" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.]+)?$ ]]; then
-            echo "::error::Invalid release tag format: $RELEASE_TAG"
+
+          BASE_VERSION="$RELEASE_TAG"
+          if [ -z "$BASE_VERSION" ]; then
+            BASE_VERSION=$(jq -r '.version // empty' package.json)
+          fi
+
+          if ! [[ "$BASE_VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[a-zA-Z0-9.]+)?$ ]]; then
+            echo "::error::Invalid release tag format: ${BASE_VERSION:-<empty>}"
             exit 1
           fi
+
+          VERSION="$BASE_VERSION"
+
+          if [ "$RELEASE_CANDIDATE" = "true" ]; then
+            if [[ "$BASE_VERSION" == *-* ]]; then
+              echo "::error::Release candidates need a plain base version (for example 4.20.0), got ${BASE_VERSION}."
+              exit 1
+            fi
+
+            # The prep-release commit is the last one to change package.json's version, so it is rc.1.
+            BUMP_COMMIT=$(git log -1 --format=%H -G'"version"[[:space:]]*:' -- package.json || true)
+            if [ -n "$BUMP_COMMIT" ]; then
+              RC_NUMBER=$(( $(git rev-list --count "${BUMP_COMMIT}..HEAD") + 1 ))
+            else
+              RC_NUMBER="$GITHUB_RUN_NUMBER"
+              echo "::warning::Could not find the commit that set the version in package.json; using the run number (${RC_NUMBER}) as the release candidate number."
+            fi
+
+            VERSION="${BASE_VERSION}-rc.${RC_NUMBER}"
+          fi
+
+          {
+            echo "base_version=${BASE_VERSION}"
+            echo "version=${VERSION}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Base version: ${BASE_VERSION}"
+          echo "Build version: ${VERSION}"
 
       - name: Setup PHP
         uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
@@ -85,7 +166,7 @@ jobs:
       - name: Validate package.json version matches release tag
         if: inputs.validate-package-json-version
         env:
-          RELEASE_TAG: ${{ inputs.release-tag }}
+          RELEASE_TAG: ${{ steps.version.outputs.base_version }}
         run: |
           set -euo pipefail
           PACKAGE_VERSION=$(node -p "require('./package.json').version")
@@ -101,11 +182,11 @@ jobs:
         env:
           DIST_DIR: ${{ runner.temp }}/plugin-release-dist
           PLUGIN_PACKAGE_NAME: ${{ inputs.plugin-package-name }}
-          RELEASE_TAG: ${{ inputs.release-tag }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p "$DIST_DIR"
-          ZIP_NAME="${PLUGIN_PACKAGE_NAME}.${RELEASE_TAG}.zip"
+          ZIP_NAME="${PLUGIN_PACKAGE_NAME}.${VERSION}.zip"
           {
             echo "package=${PLUGIN_PACKAGE_NAME}"
             echo "zip_name=${ZIP_NAME}"
@@ -143,6 +224,48 @@ jobs:
 
       - name: Install JS dependencies
         run: npm ci --legacy-peer-deps
+
+      # Plugins build into build/{version} and read that path from the version constant, so the
+      # RC version has to be in place before the build runs. These edits are never committed.
+      - name: Apply release candidate version
+        if: inputs.release-candidate
+        env:
+          BASE_VERSION: ${{ steps.version.outputs.base_version }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PLUGIN_PACKAGE_NAME: ${{ inputs.plugin-package-name }}
+          PHP_FILE_INPUT: ${{ inputs.php-file }}
+        run: |
+          set -euo pipefail
+
+          PHP_FILE="${PHP_FILE_INPUT:-${PLUGIN_PACKAGE_NAME}.php}"
+          if [ ! -f "$PHP_FILE" ]; then
+            echo "::error::Plugin file '${PHP_FILE}' not found. Set the php-file input to the main plugin file."
+            exit 1
+          fi
+
+          # package.json: set the version field directly (npm version would run lifecycle scripts).
+          jq --arg version "$VERSION" '.version = $version' package.json > package.json.tmp
+          mv package.json.tmp package.json
+
+          # Plugin file: replace the exact base version only (not 14.20.0 or 4.20.01).
+          ESCAPED_BASE="${BASE_VERSION//./\\.}"
+          sed -i -E "s/(^|[^0-9.])${ESCAPED_BASE}([^0-9.-]|\$)/\1${VERSION}\2/g" "$PHP_FILE"
+
+          HEADER_VERSION=$(sed -nE 's/^[[:space:]*#\/]*Version:[[:space:]]*([^[:space:]]+).*$/\1/p' "$PHP_FILE" | head -n 1)
+          if [ "$HEADER_VERSION" != "$VERSION" ]; then
+            echo "::error file=${PHP_FILE}::Could not set the plugin header version to ${VERSION} (found '${HEADER_VERSION:-none}'). Does ${PHP_FILE} contain version ${BASE_VERSION}?"
+            exit 1
+          fi
+
+          # Same hook the prep-release workflow runs after changing the version.
+          if npm run | grep -q post-set-version; then
+            npm run post-set-version
+          fi
+
+          # Drop any build output left over from the base version.
+          rm -rf build
+
+          echo "✅ Set release candidate version ${VERSION} in package.json and ${PHP_FILE}."
 
       - name: Build JavaScript
         run: npm run build
@@ -201,10 +324,12 @@ jobs:
           fi
           echo "✅ Zip root folder matches plugin package name."
 
+      # Final releases: attach the zip to the GitHub release.
       - name: Upload release asset
+        if: ${{ ! inputs.release-candidate }}
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release-tag }}
+          RELEASE_TAG: ${{ steps.version.outputs.version }}
           ZIP_PATH: ${{ steps.zip.outputs.zip_path }}
           ZIP_NAME: ${{ steps.workflow.outputs.zip_name }}
         run: |
@@ -212,16 +337,33 @@ jobs:
           gh release upload "$RELEASE_TAG" "$ZIP_PATH" --clobber
           echo "Uploaded ${ZIP_NAME} to release ${RELEASE_TAG}."
 
+      # Release candidates: upload the zip itself (not re-zipped) as a workflow artifact.
+      - name: Upload release candidate artifact
+        id: artifact
+        if: inputs.release-candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.zip.outputs.zip_path }}
+          archive: false
+          if-no-files-found: error
+
       - name: Write packaging summary
         env:
           ZIP_NAME: ${{ steps.workflow.outputs.zip_name }}
           PACKAGE: ${{ steps.workflow.outputs.package }}
-          RELEASE_TAG: ${{ inputs.release-tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          RELEASE_CANDIDATE: ${{ inputs.release-candidate }}
+          ARTIFACT_URL: ${{ steps.artifact.outputs.artifact-url }}
         run: |
           {
             echo "## Plugin release package"
             echo ""
-            echo "- **Release tag:** \`${RELEASE_TAG}\`"
-            echo "- **Zip asset:** \`${ZIP_NAME}\`"
+            echo "- **Version:** \`${VERSION}\`"
+            if [ "$RELEASE_CANDIDATE" = "true" ]; then
+              echo "- **Release candidate artifact:** [\`${ZIP_NAME}\`](${ARTIFACT_URL})"
+            else
+              echo "- **Release tag:** \`${VERSION}\`"
+              echo "- **Zip asset:** \`${ZIP_NAME}\`"
+            fi
             echo "- **Install folder inside zip:** \`${PACKAGE}/\`"
           } >> "$GITHUB_STEP_SUMMARY"
